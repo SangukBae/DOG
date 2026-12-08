@@ -144,11 +144,15 @@ def absorb_labels(labels, conf, targets, max_len=0):
 
 
 def apply_audio_barking(df, video_path, audio_offset_ms, threshold_db,
-                        min_dur_ms, bark_label, db_margin, bark_bridge_ms=1600):
+                        min_dur_ms, bark_label, db_margin, bark_bridge_ms=1600,
+                        max_bark_fraction=0.5):
     """영상 오디오에서 '소리가 큰 구간'을 찾아 해당 센서 프레임을 Barking으로 덮어쓴다.
     영상 상대시간(ms) == 센서 시작 기준 상대시간(ms) 으로 정렬.
     audio_offset_ms: 센서가 영상보다 X ms 늦으면 +X (미세조정용).
-    db_margin: 적응형 임계값 마진(배경+N dB). 클수록 큰 소리만 Barking."""
+    db_margin: 적응형 임계값 마진(배경+N dB). 클수록 큰 소리만 Barking.
+    max_bark_fraction: 세션 전체 프레임 중 이 비율 이상을 Barking으로 덮어쓰려 하면
+    (배경소음이 커서 적응형 임계값이 오작동했을 가능성이 높음) 통째로 스킵한다.
+    개가 세션 내내 짖는 것은 현실적으로 드묾."""
     from make_viewer import analyze_audio  # 기존 적응형 dB 분석 재사용
 
     res = analyze_audio(video_path, threshold_db=threshold_db,
@@ -199,16 +203,40 @@ def apply_audio_barking(df, video_path, audio_offset_ms, threshold_db,
                 print(f"  가까운 짖음 병합: 틈 <= {bark_bridge_ms}ms → {bridged:,} 프레임 추가 Barking")
 
     n = int(mask.sum())
+    bark_frac = n / len(df) if len(df) else 0.0
+
+    # ── 안전장치: 세션 대부분이 Barking으로 덮어써지려 하면 스킵 ──
+    # 배경 소음이 전반적으로 커서 적응형 임계값(noise_floor + db_margin, -10dB 상한 클램프)이
+    # 오작동하면 거의 모든 프레임이 '큰 소리'로 잡혀 정상 라벨(Lying 등)을 통째로 뭉갤 수 있다.
+    if bark_frac > max_bark_fraction:
+        print(f"  ⚠ Barking 덮어쓰기 스킵: {n:,}/{len(df):,} 프레임({bark_frac*100:.1f}%)이 "
+              f"임계값(db≥{thr:.1f})을 넘음 — max_bark_fraction({max_bark_fraction*100:.0f}%) 초과. "
+              f"배경 소음 오탐지로 판단, 원본 라벨 유지.")
+        return df, 0
+
+    # ── 덮어쓴 프레임의 confidence를 오디오 근거(임계값 대비 dB 여유)로 갱신 ──
+    # (기존 버그: pred_label만 바꾸고 confidence는 원래 예측값이 그대로 남아있었음 →
+    #  Barking으로 바뀐 행의 confidence가 의미 없는 값이 되어 threshold/QA 로직을 왜곡)
+    if len(timeline) > 0:
+        db_arr = np.array([pt['db'] for pt in timeline], dtype=float)
+        t_arr = np.array([pt['t'] for pt in timeline], dtype=float)
+        bucket_idx = np.clip(((vid_time - t_arr[0]) // bucket_ms).astype(int), 0, len(db_arr) - 1)
+        frame_db = db_arr[bucket_idx]
+    else:
+        frame_db = np.full(len(df), thr)
+    bark_conf = np.clip(0.5 + (frame_db - thr) / 20.0, 0.5, 0.99)
+
     df.loc[mask, 'pred_label'] = bark_label
+    df.loc[mask, 'confidence'] = bark_conf[mask]
     print(f"  큰 소리 버킷 {n_loud}개(db≥{thr:.1f}) + 소리구간 {len(events)}개 "
-          f"→ {n:,} 프레임 '{bark_label}' (offset {audio_offset_ms}ms)")
+          f"→ {n:,} 프레임({bark_frac*100:.1f}%) '{bark_label}' (offset {audio_offset_ms}ms)")
     return df, n
 
 
 def postprocess(input_path, min_duration, smooth_window, protect_conf,
                 video_path=None, audio_offset_ms=0, audio_threshold_db=None,
                 audio_min_dur_ms=300, bark_label=BARK_LABEL, audio_db_margin=12,
-                bark_bridge_ms=1600,
+                bark_bridge_ms=1600, max_bark_fraction=0.5,
                 use_algo=True, algo_locomotion=False, algo_swap_posture=False,
                 absorb_targets=None, absorb_max_sec=0.0):
     df = pd.read_csv(input_path)
@@ -265,7 +293,8 @@ def postprocess(input_path, min_duration, smooth_window, protect_conf,
         print(f"\n[오디오 Barking] {video_path}")
         df, n_bark = apply_audio_barking(
             df, video_path, audio_offset_ms, audio_threshold_db,
-            audio_min_dur_ms, bark_label, audio_db_margin, bark_bridge_ms)
+            audio_min_dur_ms, bark_label, audio_db_margin, bark_bridge_ms,
+            max_bark_fraction)
         after_audio = len(segments(df['pred_label'].astype(object).values))
         print(f"  세그먼트(오디오 후): {after_audio:,}")
 
@@ -319,6 +348,9 @@ if __name__ == '__main__':
                         'Barking으로 이어 하나의 구간으로 (0=끄기, 기본 1600)')
     p.add_argument('--bark-label', default=BARK_LABEL,
                    help="덮어쓸 라벨명 (기본 'Barking')")
+    p.add_argument('--max-bark-fraction', type=float, default=0.5,
+                   help='세션 전체 프레임 중 이 비율 이상을 Barking으로 덮어쓰려 하면 '
+                        '배경소음 오탐지로 보고 스킵 (기본 0.5 = 50%%)')
     args = p.parse_args()
     absorb_targets = {t.strip() for t in args.absorb_labels.split(',') if t.strip()}
     if args.absorb_sniffing:
@@ -328,6 +360,7 @@ if __name__ == '__main__':
                 audio_threshold_db=args.audio_threshold_db,
                 audio_min_dur_ms=args.audio_min_dur, bark_label=args.bark_label,
                 audio_db_margin=args.audio_db_margin, bark_bridge_ms=args.bark_bridge_ms,
+                max_bark_fraction=args.max_bark_fraction,
                 use_algo=not args.no_algo,
                 algo_locomotion=args.algo_locomotion, algo_swap_posture=args.swap_posture,
                 absorb_targets=absorb_targets, absorb_max_sec=args.absorb_max_sec)
