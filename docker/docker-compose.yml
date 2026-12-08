@@ -12,6 +12,8 @@ services:
     volumes:
       - ../workspace:/workspace
     working_dir: /workspace
+    ports:
+      - "8888:8888"
     stdin_open: true
     tty: true
-    command: sleep infinity
+    command: python3 server.py
