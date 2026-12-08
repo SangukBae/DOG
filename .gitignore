@@ -5,6 +5,7 @@
 
 # Pipeline outputs (labeled csv, viewer html, review exports)
 /workspace/outputs/
+/workspace/final_data/
 
 # Data / media files anywhere
 *.csv
