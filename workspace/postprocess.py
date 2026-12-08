@@ -351,9 +351,12 @@ if __name__ == '__main__':
     p.add_argument('--max-bark-fraction', type=float, default=0.5,
                    help='세션 전체 프레임 중 이 비율 이상을 Barking으로 덮어쓰려 하면 '
                         '배경소음 오탐지로 보고 스킵 (기본 0.5 = 50%%)')
+    p.add_argument('--no-absorb-sniffing', action='store_true',
+                   help='Sniffing 과예측 흡수를 끔 (기본: 켜짐 — 모델이 과예측하는 '
+                        'Sniffing을 이웃 라벨로 흡수)')
     args = p.parse_args()
     absorb_targets = {t.strip() for t in args.absorb_labels.split(',') if t.strip()}
-    if args.absorb_sniffing:
+    if not args.no_absorb_sniffing:
         absorb_targets.add('Sniffing')
     postprocess(args.input, args.min_duration, args.smooth_window, args.protect_conf,
                 video_path=args.video, audio_offset_ms=args.audio_offset,
