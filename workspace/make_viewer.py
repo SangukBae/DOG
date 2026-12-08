@@ -6,7 +6,7 @@
 - 검수 진행률/통계
 - 도움말 모달
 """
-import os, re, argparse, json
+import os, re, argparse, json, tempfile
 import numpy as np
 import pandas as pd
 from datetime import datetime
@@ -2415,14 +2415,29 @@ window.addEventListener('resize',()=>{{renderRuler();renderAll();drawAudioTrain(
 </body>
 </html>"""
 
-    with open(output_html,'w',encoding='utf-8') as f:
-        html_out = html
-        html_out = html_out.replace('__ID_SEGS_ORIG__', id_segs_js)
-        html_out = html_out.replace('__ID_ROWS__',      id_rows_js)
-        html_out = html_out.replace('__COLORS_JS__',    colors_js)
-        html_out = html_out.replace('__CLASSES_JS__',   classes_js)
-        html_out = html_out.replace('__SC_JS__',        sc_js)
-        f.write(html_out)
+    html_out = html
+    html_out = html_out.replace('__ID_SEGS_ORIG__', id_segs_js)
+    html_out = html_out.replace('__ID_ROWS__',      id_rows_js)
+    html_out = html_out.replace('__COLORS_JS__',    colors_js)
+    html_out = html_out.replace('__CLASSES_JS__',   classes_js)
+    html_out = html_out.replace('__SC_JS__',        sc_js)
+
+    # 임시파일에 쓴 뒤 원자적으로 교체(os.replace).
+    # 서버(/viewer/<file>)는 요청마다 이 함수를 다시 실행해 같은 output_html을
+    # 덮어쓰는데, 요청이 거의 동시에 두 번 오면(새로고침/중복 요청 등) 두 프로세스가
+    # 같은 경로를 직접 열어 쓰다 충돌할 수 있다(이 프로젝트는 Windows 드라이브를
+    # WSL로 마운트해 쓰므로, 그런 동시쓰기가 리눅스와 달리 EINVAL로 터진 적이 있음).
+    # 각자 별도 임시파일에 쓰고 마지막에 rename만 하면 이런 충돌을 피할 수 있다.
+    out_dir = os.path.dirname(str(output_html)) or '.'
+    fd, tmp_path = tempfile.mkstemp(dir=out_dir, prefix='.tmp_viewer_', suffix='.html')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write(html_out)
+        os.replace(tmp_path, output_html)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
     print(f"저장 완료: {output_html} ({os.path.getsize(output_html)/1024/1024:.1f}MB)")
 
 if __name__=='__main__':
